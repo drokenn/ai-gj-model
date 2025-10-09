@@ -1,40 +1,50 @@
+// routes/payments.js
 const express = require('express');
 const router = express.Router();
+const axios = require('axios');
 
-// Normalizar import de MercadoPago para distintas versiones del SDK
-let mercadopago = require('mercadopago');
-if (mercadopago && mercadopago.default) mercadopago = mercadopago.default;
+const MP_TOKEN = process.env.MERCADOPAGO_ACCESS_TOKEN || '';
 
-if (typeof mercadopago.configure === 'function') {
-  mercadopago.configure({ access_token: process.env.MERCADOPAGO_ACCESS_TOKEN });
-} else if (mercadopago && typeof mercadopago.MercadoPago === 'function') {
-  // versión del SDK que exporta una clase MercadoPago
-  const mp = new mercadopago.MercadoPago({ access_token: process.env.MERCADOPAGO_ACCESS_TOKEN });
-  mercadopago = mp;
-} else {
-  console.error('MercadoPago SDK no expone configure ni MercadoPago. Revisá la versión instalada.');
-}
-
-// body: { items: [{title, unit_price, quantity}], payer: {email}, external_reference }
-router.post('/create_preference', express.json(), async (req, res) => {
+router.post('/create_preference', async (req, res) => {
   try {
+    if (!MP_TOKEN) {
+      return res.status(500).json({ error: 'MERCADOPAGO_ACCESS_TOKEN no definido en entorno' });
+    }
+
     const { items, payer, external_reference } = req.body;
+    if (!items || !Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ error: 'Items faltantes o inválidos' });
+    }
+
     const preference = {
       items,
       payer,
       external_reference,
       back_urls: {
-        success: `${process.env.FRONTEND_URL || 'https://tu-frontend.com'}/payment-success`,
-        failure: `${process.env.FRONTEND_URL || 'https://tu-frontend.com'}/payment-failure`,
-        pending: `${process.env.FRONTEND_URL || 'https://tu-frontend.com'}/payment-pending`
+        success: process.env.FRONTEND_SUCCESS_URL || 'https://example.com/success',
+        failure: process.env.FRONTEND_FAILURE_URL || 'https://example.com/failure',
+        pending: process.env.FRONTEND_PENDING_URL || 'https://example.com/pending'
       },
       auto_return: 'approved'
     };
-    const response = await mercadopago.preferences.create(preference);
-    return res.json({ preferenceId: response.body.id, init_point: response.body.init_point });
+
+    const mpResp = await axios.post(
+      'https://api.mercadopago.com/checkout/preferences',
+      preference,
+      {
+        headers: {
+          Authorization: `Bearer ${MP_TOKEN}`,
+          'Content-Type': 'application/json'
+        },
+        timeout: 15000
+      }
+    );
+
+    return res.status(200).json(mpResp.data);
   } catch (err) {
-    console.error('create_preference error', err);
-    res.status(500).json({ error: 'Could not create preference' });
+    console.error('create_preference error', err && (err.response ? err.response.data : err.stack || err.message));
+    const detail = err.response && err.response.data ? err.response.data : (err.message || 'error interno');
+    return res.status(500).json({ error: 'Error al crear preferencia', detail });
   }
 });
 
